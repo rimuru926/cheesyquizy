@@ -4515,9 +4515,10 @@
         <button type="button" class="lib-filter-btn active" data-libdiff="all">All</button>
         <button type="button" class="lib-filter-btn" data-libdiff="standard">Standard</button>
         <button type="button" class="lib-filter-btn" data-libdiff="hardcore">Niche</button>
-        <button type="button" class="lib-filter-btn" data-libgender="all" style="margin-left:6px">All</button>
+        <button type="button" class="lib-filter-btn active" data-libgender="all" style="margin-left:6px">All</button>
         <button type="button" class="lib-filter-btn" data-libgender="male">Male</button>
         <button type="button" class="lib-filter-btn" data-libgender="female">Female</button>
+        <button type="button" class="lib-filter-btn" data-libgender="genderless">Other</button>
       </div>
 
  <!-- Sort -->
@@ -5724,8 +5725,8 @@ function looseMatch(text, query) {
   //  Fetched anonymously on every page load.
   //  Files loaded: characters.json + opeds.json
   //  To change your data source, update this ID.
-  //  Your Gist: gist.github.com/2b3d7d3272eb9dd958f14186799014e8
-  const PUBLIC_GIST_ID = '2b3d7d3272eb9dd958f14186799014e8';
+  //  Your Gist: gist.github.com/640a8cd08e02caf5732c0f98c6cb7af1
+  const PUBLIC_GIST_ID = '640a8cd08e02caf5732c0f98c6cb7af1';
 
   //  CHARACTERS — populated from Gist on load
   const CHARACTERS = [];
@@ -6319,7 +6320,7 @@ function looseMatch(text, query) {
       const parts = [];
       if (activeSeriesSet.size > 0) parts.push(`${activeSeriesSet.size} series`);
       if (activeExcludedSet.size > 0) parts.push(`${activeExcludedSet.size} excluded`);
-      if (activeGender !== 'all') parts.push(activeGender);
+      if (activeGender !== 'all') parts.push(genderSummary());
       countPill.textContent = `↳ ${filtCount} char${filtCount !== 1 ? 's' : ''} (${parts.join(' · ')})`;
       fragment.appendChild(countPill);
     }
@@ -6343,7 +6344,14 @@ function looseMatch(text, query) {
 
   //  Gender filter state
   const GENDER_FILTER_KEY = 'pixelwho-gender-filter-v1';
-  let activeGender = localStorage.getItem(GENDER_FILTER_KEY) || 'all'; // 'all'|'male'|'female'|'genderless'
+  let activeGender = localStorage.getItem(GENDER_FILTER_KEY) || 'all'; // 'all', or one or more of male / female / genderless joined by commas, e.g. 'female,genderless'
+  const GENDER_ORDER = ['male', 'female', 'genderless'];
+  function genderSet() { // the chosen genders, or null for "all"
+    if (!activeGender || activeGender === 'all') return null;
+    const s = new Set(String(activeGender).split(',').map(x => (x === 'other' ? 'genderless' : x.trim())).filter(x => GENDER_ORDER.includes(x)));
+    return s.size ? s : null;
+  }
+  function genderSummary() { const s = genderSet(); return s ? GENDER_ORDER.filter(k => s.has(k)).map(k => (k === 'genderless' ? 'other' : k)).join(' + ') : 'all'; }
 
   function saveGenderFilter() {
     try { localStorage.setItem(GENDER_FILTER_KEY, activeGender); } catch(e) {}
@@ -6375,12 +6383,9 @@ function looseMatch(text, query) {
   }
 
   function applyGenderFilter(chars) {
-    if (activeGender === 'all') return chars;
-    return chars.filter(c => {
-      const g = genderKey(c.gender) || 'unset'; // 'other' counts as 'genderless' here
-      if (activeGender === 'genderless') return g === 'genderless';
-      return g === activeGender;
-    });
+    const wanted = genderSet();
+    if (!wanted) return chars;
+    return chars.filter(c => wanted.has(genderKey(c.gender) || 'unset')); // 'other' counts as 'genderless' here
   }
 
   // Add memoization cache for filteredChars to avoid redundant filtering
@@ -6464,13 +6469,18 @@ function looseMatch(text, query) {
   //  Gender filter button wiring
   function initGenderFilter() {
     const btns = document.querySelectorAll('.gender-btn');
+    const paint = () => { // "All" is lit only when nothing specific is chosen; each chosen gender is lit
+      const s = genderSet();
+      btns.forEach(b => { const on = b.dataset.gender === 'all' ? !s : !!(s && s.has(b.dataset.gender)); b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+    };
     btns.forEach(btn => {
- // Set initial active state from saved preference
-      btn.classList.toggle('active', btn.dataset.gender === activeGender);
+      paint(); // initial state from the saved preference
       btn.addEventListener('click', () => {
-        activeGender = btn.dataset.gender;
+        const k = btn.dataset.gender, s = new Set(genderSet() || []); // tap more than one to combine them
+        if (k === 'all') s.clear(); else if (s.has(k)) s.delete(k); else s.add(k);
+        activeGender = s.size ? GENDER_ORDER.filter(x => s.has(x)).join(',') : 'all';
         saveGenderFilter();
-        btns.forEach(b => b.classList.toggle('active', b.dataset.gender === activeGender));
+        paint();
         buildSeriesFilter(); // rebuild counts
         const activeId = document.querySelector('.section.active')?.id;
         if (activeId === 'game-section') { resetPool(); loadNext(); }
@@ -11704,6 +11714,7 @@ function looseMatch(text, query) {
     const loadCoverEl = document.getElementById('loading-cover');
     if (loadCoverEl) loadCoverEl.style.display = 'flex';
 
+    const GIST_CACHE_KEY = 'pixelwho-gist-cache-v1';
     const CACHE_TTL_MS   = 10 * 60 * 1000; // 10 minutes
     function getCachedGist(ignoreTtl) {
       try {
@@ -11809,10 +11820,7 @@ function looseMatch(text, query) {
     }
 
     syncLoad();
-    // Read from the SAME gist that auto-sync writes to. If this device is connected to a sync gist, use it;
-    // otherwise fall back to the public one. (It used to be the other way round, so writes and reads could go to different gists.)
-    const effectiveGistId = syncGistId || PUBLIC_GIST_ID;
-    const GIST_CACHE_KEY = 'pixelwho-gist-cache-v1:' + effectiveGistId; // cache is per-gist so switching gists never shows stale data
+    const effectiveGistId = PUBLIC_GIST_ID || syncGistId;
  // Debug: effective Gist ID resolved
     if (!effectiveGistId) {
  // No Gist ID — booting with local data only
@@ -12660,7 +12668,7 @@ function looseMatch(text, query) {
     const filters = [];
     if (activeSeriesSet.size > 0) filters.push(activeSeriesSet.size + ' series');
     if (activeExcludedSet.size > 0) filters.push(activeExcludedSet.size + ' excluded');
-    if (activeGender !== 'all') filters.push(activeGender);
+    if (activeGender !== 'all') filters.push(genderSummary());
     const filterStr = filters.length ? ` · ${filters.join(' · ')}` : '';
     document.getElementById('sop-counter').textContent = total + ' rated · ' + poolSize + ' in pool' + filterStr;
   }
@@ -12799,7 +12807,7 @@ function looseMatch(text, query) {
     const PAGE_SIZE = 48;
     let libView = 'grid';      // 'grid' | 'list' | 'series'
     let libDiff = 'all';       // 'all' | 'standard' | 'hardcore'
-    let libGender = 'all';     // 'all' | 'male' | 'female'
+    const libGenders = new Set(); // empty = all; otherwise any of male / female / genderless
     let libSort = 'name';      // 'name' | 'series' | 'added'
     let libQuery = '';
     let libPage = 1;
@@ -12821,8 +12829,8 @@ function looseMatch(text, query) {
         );
       }
  // Filter gender
-      if (libGender !== 'all') {
-        chars = chars.filter(c => (c.gender || 'unset') === libGender);
+      if (libGenders.size) {
+        chars = chars.filter(c => libGenders.has(genderKey(c.gender) || 'unset'));
       }
  // Search query
       if (libQuery) {
@@ -13048,10 +13056,10 @@ function looseMatch(text, query) {
  // Gender filter
       document.querySelectorAll('[data-libgender]').forEach(btn => {
         btn.addEventListener('click', () => {
-          libGender = btn.dataset.libgender;
+          const k = btn.dataset.libgender;
+          if (k === 'all') libGenders.clear(); else if (libGenders.has(k)) libGenders.delete(k); else libGenders.add(k); // tap more than one to combine
           libPage = 1;
-          document.querySelectorAll('[data-libgender]').forEach(b => b.classList.remove('active'));
-          btn.classList.add('active');
+          document.querySelectorAll('[data-libgender]').forEach(b => b.classList.toggle('active', b.dataset.libgender === 'all' ? libGenders.size === 0 : libGenders.has(b.dataset.libgender)));
           renderLib();
         });
       });
