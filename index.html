@@ -19,6 +19,10 @@
       try { Object.defineProperty(window, 'localStorage', { value: shim, configurable: true }); } catch (e) {}
     })();
   </script>
+  <script>
+    // Chrome, Edge and Android offer an "install this site as an app" prompt once; keep it for the menu's Install button.
+    window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); window.__installPrompt = e; document.dispatchEvent(new Event('installready')); });
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0">
   <meta name="theme-color" content="#0f0e17">
   <meta name="description" content="Play free character-guessing games with anime image, blur, crop and quote modes, tier lists, matchups and music rounds. Video-game characters and themes are planned.">
@@ -1810,6 +1814,14 @@
     .kmk-edit-row label { width: 52px; flex-shrink: 0; font-size: 0.78rem; font-weight: 700; color: var(--muted); }
     .kmk-edit-msg { min-height: 1.1em; font-size: 0.74rem; color: var(--wrong, #f25f4c); }
     .kmk-role-btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+ /* Menu: install as an app */
+    .drawer-install { padding: 10px 24px 4px; border-top: 1px solid var(--border); }
+    .drawer-install[hidden], .drawer-install-btn[hidden], .drawer-install-note[hidden] { display: none !important; }
+    .drawer-install .drawer-section-label { padding: 6px 0 8px; }
+    .drawer-install-btn { display: block; width: 100%; box-sizing: border-box; margin: 0 0 8px; padding: 12px 14px; min-height: 44px; border: 1.5px solid var(--accent); border-radius: 10px; background: transparent; color: var(--accent); font-family: inherit; font-size: 0.86rem; font-weight: 700; text-align: center; text-decoration: none; cursor: pointer; }
+    .drawer-install-btn:hover { background: var(--surface2); }
+    .drawer-install-note { font-size: 0.74rem; line-height: 1.4; color: var(--muted); margin: 0 0 10px; }
 
  /* OP/ED series chips and the include / exclude switches */
     .oped-chip {
@@ -4268,6 +4280,13 @@
         </div>
       </div>
     </nav>
+    <div class="drawer-install" id="drawer-install" hidden>
+      <div class="drawer-section-label">App</div>
+      <button type="button" class="drawer-install-btn" id="install-app-btn" hidden>Install as an app</button>
+      <div class="drawer-install-note" id="install-help" hidden>On iPhone and iPad: tap the Share button in Safari, then Add to Home Screen.</div>
+      <a class="drawer-install-btn" id="apk-download-link" href="#" hidden>Download for Android (APK)</a>
+      <div class="drawer-install-note" id="apk-note" hidden>If Android blocks the install, allow installs from your browser or files app when it asks.</div>
+    </div>
     <div class="drawer-footer">v1.0 · PixelCheddar</div>
   </div>
 
@@ -13385,6 +13404,32 @@ function looseMatch(text, query) {
     build();
     let rt = null;
     window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(build, 150); });
+  })();
+
+  // Install as an app (Chrome / Edge / Android use the browser's own prompt; iPhone and iPad have none, so the steps are shown)
+  (function installApp() {
+    const APK_URL = ''; // paste a link to the Android APK here (for example a file on a GitHub release) to show a download button
+    const wrap = document.getElementById('drawer-install'), btn = document.getElementById('install-app-btn'), help = document.getElementById('install-help');
+    const apk = document.getElementById('apk-download-link'), apkNote = document.getElementById('apk-note');
+    if (!wrap || !btn) return;
+    const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const installed = () => (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+    function refresh() {
+      const canPrompt = !!window.__installPrompt;
+      if (installed()) { wrap.hidden = true; return; }
+      btn.hidden = !(canPrompt || isIOS);
+      if (!isIOS || canPrompt) help.hidden = true;
+      if (APK_URL) { apk.href = APK_URL; apk.hidden = false; apkNote.hidden = false; }
+      wrap.hidden = btn.hidden && !APK_URL;
+    }
+    document.addEventListener('installready', refresh);
+    window.addEventListener('appinstalled', () => { window.__installPrompt = null; refresh(); });
+    btn.addEventListener('click', async () => {
+      const p = window.__installPrompt;
+      if (p) { try { p.prompt(); await p.userChoice; } catch (e) {} window.__installPrompt = null; refresh(); return; }
+      help.hidden = !help.hidden; // iPhone / iPad: show the steps
+    });
+    refresh();
   })();
 
   // Tell the browser and password managers that none of the answer / search boxes are logins
