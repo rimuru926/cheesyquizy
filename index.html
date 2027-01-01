@@ -6615,9 +6615,35 @@ function looseMatch(text, query) {
     return localStorage.getItem(GAME_MODE_KEY) || 'normal';
   }
 
+  const DAILY_TIME_ZONE = 'Asia/Jerusalem';
+  function israelDateParts(date = new Date()) {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: DAILY_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(date);
+    const values = {};
+    parts.forEach(part => { if (part.type !== 'literal') values[part.type] = part.value; });
+    return values;
+  }
   function todayStr() {
-    const d = new Date(Date.now() + 3 * 60 * 60 * 1000);
-    return d.toISOString().slice(0, 10);
+    const p = israelDateParts();
+    return `${p.year}-${p.month}-${p.day}`;
+  }
+  function nextIsraelMidnightMs() {
+    const p = israelDateParts();
+    const nextDate = new Date(Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day) + 1));
+    const targetUtc = Date.UTC(nextDate.getUTCFullYear(), nextDate.getUTCMonth(), nextDate.getUTCDate());
+    const offsetAt = instant => {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: DAILY_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+      }).formatToParts(instant);
+      const v = {};
+      parts.forEach(part => { if (part.type !== 'literal') v[part.type] = Number(part.value); });
+      return Date.UTC(v.year, v.month - 1, v.day, v.hour, v.minute, v.second) - instant.getTime();
+    };
+    let result = targetUtc - offsetAt(new Date(targetUtc));
+    result = targetUtc - offsetAt(new Date(result));
+    return result;
   }
   function dailySeed(str) { let h=0; for(let i=0;i<str.length;i++) h=(Math.imul(31,h)+str.charCodeAt(i))|0; return Math.abs(h); }
   // Today's character: the one whose hash for today's date is lowest. (It used to be "index = hash % list length", so adding or
@@ -6869,8 +6895,9 @@ function looseMatch(text, query) {
 
       let inner = '';
       if (isChar) {
+        const safeImage = safeHttpsUrl(item.image);
         inner = `
-          ${item.image ? `<img class="wishlist-char-img" src="${esc(item.image)}" onerror="this.style.display='none'" alt="">` : ''}
+          ${safeImage ? `<img class="wishlist-char-img" src="${esc(safeImage)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'" alt="">` : ''}
           <div class="wishlist-char-info">
             <div class="wishlist-char-name">${esc(item.name||'')}</div>
             <div class="wishlist-char-series">${esc(item.series||'')}</div>
@@ -7310,12 +7337,10 @@ function looseMatch(text, query) {
     document.getElementById('share-daily-spoiler').onclick = () => shareResult(true, result);
     document.getElementById('share-daily-normal').onclick  = () => shareResult(false, result);
 
- //  Next daily countdown (UTC+3)
+ //  Next daily countdown follows Israel's local midnight and daylight-saving changes.
     const cdEl = document.getElementById('daily-countdown');
     function msUntilNextDaily() {
-      const nowUTC3 = Date.now() + 3 * 60 * 60 * 1000;
-      const msInDay = 86400000;
-      return (Math.floor(nowUTC3 / msInDay) + 1) * msInDay - nowUTC3;
+      return Math.max(0, nextIsraelMidnightMs() - Date.now());
     }
     function fmtCountdown(ms) {
       const h = Math.floor(ms / 3600000);
@@ -8078,6 +8103,15 @@ function looseMatch(text, query) {
   document.getElementById('tl-undo').addEventListener('click', undoTL);
 
   function esc(s){ return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+  function safeHttpsUrl(value) {
+    try {
+      const url = new URL(String(value || ''), window.location.href);
+      if (url.protocol !== 'https:' || url.username || url.password) return '';
+      return url.href;
+    } catch (e) {
+      return '';
+    }
+  }
   function rgbHex(rgb){ const m=rgb.match(/\d+/g); if(!m)return rgb; return '#'+m.slice(0,3).map(n=>parseInt(n).toString(16).padStart(2,'0')).join(''); }
 
   //  QUOTE QUIZ (Level 3)
@@ -8399,15 +8433,24 @@ function looseMatch(text, query) {
     // Match Firestore's published nickname constraints before attempting a write.
     if (!nickname || nickname.toLowerCase() === 'anonymous' || [...nickname].length > 16 || nickname.toLowerCase().length > 32) return;
     if (!(await ensureFirebase())) return;
- // use a deterministic doc ID (nickname+mode) so each user has at most one record per mode
-    const docId = nickname.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '_') + '-' + mode;
+    // Use an encoded v2 ID so punctuation variants cannot collide. If this nickname
+    // already has a matching legacy document, keep updating it to preserve its history.
+    const legacyDocId = nickname.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '_') + '-' + mode;
+    const docId = 'v2-' + Array.from(nickname.toLowerCase(), ch => ch.codePointAt(0).toString(16)).join('_') + '-' + mode;
     try {
-      const ref = db.collection('leaderboard').doc(docId);
+      const collection = db.collection('leaderboard');
+      const ref = collection.doc(docId);
+      const legacyRef = collection.doc(legacyDocId);
       const didWrite = await db.runTransaction(async transaction => {
         const snap = await transaction.get(ref);
-        const previousScore = snap.exists ? Number(snap.data().score) || 0 : 0;
+        const legacySnap = legacyDocId === docId ? snap : await transaction.get(legacyRef);
+        const legacyMatchesNickname = legacySnap.exists &&
+          String((legacySnap.data() || {}).nickname_lower || '').toLowerCase() === nickname.toLowerCase();
+        const writeRef = snap.exists ? ref : (legacyMatchesNickname ? legacyRef : ref);
+        const writeSnap = writeRef === ref ? snap : legacySnap;
+        const previousScore = writeSnap.exists ? Number(writeSnap.data().score) || 0 : 0;
         if (previousScore >= score) return false;
-        transaction.set(ref, {
+        transaction.set(writeRef, {
           nickname: nickname,
           nickname_lower: nickname.toLowerCase(),
           mode: mode,
@@ -14040,7 +14083,7 @@ function looseMatch(text, query) {
     'pixelwho-shield-v1', 'pixelwho-theme-v1', 'pixelwho-gamemode-v1', 'pixelwho-difficulty-v1', 'pixelwho-pool-selection-v1', 'pixelwho-gender-filter-v1',
     'pixelwho-series-filter-v1', 'pixelwho-series-excluded-v1', 'pixelwho-oped-excluded-v1', 'pixelwho-kmk-roles-v1', 'whosdat-oped-volume', 'whosdat-quote-hint-dismissed'
   ];
-  const isBackupKey = key => BACKUP_KEYS.includes(key) || key.startsWith('whosdat-daily-');
+  const isBackupKey = key => BACKUP_KEYS.includes(key) || /^whosdat-daily-\d{4}-\d{2}-\d{2}$/.test(key);
 
   document.getElementById('backup-btn').addEventListener('click', () => {
     const backup = { version: '1.0', timestamp: Date.now(), data: {} };
@@ -14067,6 +14110,11 @@ function looseMatch(text, query) {
   document.getElementById('restore-input').addEventListener('change', e => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      alert('Backup file is too large. Maximum supported size is 10 MB.');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = event => {
       try {
@@ -14074,7 +14122,9 @@ function looseMatch(text, query) {
         if (!backup || typeof backup !== 'object' || !backup.data || typeof backup.data !== 'object' || Array.isArray(backup.data)) {
           throw new Error('Invalid backup file');
         }
-        const entries = Object.entries(backup.data).filter(([key, value]) =>
+        const allEntries = Object.entries(backup.data);
+        if (allEntries.length > 5000) throw new Error('Backup contains too many entries.');
+        const entries = allEntries.filter(([key, value]) =>
           typeof key === 'string' && isBackupKey(key) && typeof value === 'string'
         );
         if (!entries.length) throw new Error('No supported CheesyQuizy data was found in this backup.');
